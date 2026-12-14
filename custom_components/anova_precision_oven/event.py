@@ -17,18 +17,9 @@ from .const import (
     PREHEAT_TOLERANCE_CELSIUS,
 )
 from .coordinator import AnovaOvenConfigEntry, AnovaOvenCoordinator
-from .entity import AnovaOvenEntity
+from .entity import AnovaOvenEntity, async_setup_device_entities, get_nested
 
 _LOGGER = logging.getLogger(__name__)
-
-
-def _get(state: dict[str, Any], *keys: str) -> Any:
-    current: Any = state
-    for key in keys:
-        if not isinstance(current, dict):
-            return None
-        current = current.get(key)
-    return current
 
 
 def cook_milestones(state: dict[str, Any]) -> dict[str, Any]:
@@ -38,20 +29,28 @@ def cook_milestones(state: dict[str, Any]) -> dict[str, Any]:
     attributes to send with the event.
     """
     reached: dict[str, Any] = {}
-    mode = _get(state, "state", "mode")
+    mode = get_nested(state, "state", "mode")
     if not mode or mode == "idle":
         return reached
 
-    bulb = _get(state, "nodes", "temperatureBulbs", "mode") or "dry"
-    current = _get(state, "nodes", "temperatureBulbs", bulb, "current", "celsius")
-    setpoint = _get(state, "nodes", "temperatureBulbs", bulb, "setpoint", "celsius")
+    bulb = get_nested(state, "nodes", "temperatureBulbs", "mode") or "dry"
+    current = get_nested(state, "nodes", "temperatureBulbs", bulb, "current", "celsius")
+    setpoint = get_nested(
+        state, "nodes", "temperatureBulbs", bulb, "setpoint", "celsius"
+    )
     cook = state.get("cook") if isinstance(state.get("cook"), dict) else {}
     stages = cook.get("stages") if isinstance(cook.get("stages"), list) else []
     active = next(
-        (s for s in stages if isinstance(s, dict) and s.get("id") == cook.get("activeStageId")),
+        (
+            s
+            for s in stages
+            if isinstance(s, dict) and s.get("id") == cook.get("activeStageId")
+        ),
         None,
     )
-    has_preheat = any(isinstance(s, dict) and s.get("type") == "preheat" for s in stages)
+    has_preheat = any(
+        isinstance(s, dict) and s.get("type") == "preheat" for s in stages
+    )
     if has_preheat:
         # The oven decides when preheating is done: it moves to the next stage.
         preheated = active is not None and active.get("type") != "preheat"
@@ -67,15 +66,19 @@ def cook_milestones(state: dict[str, Any]) -> dict[str, Any]:
             "setpoint_celsius": setpoint,
         }
 
-    probe = _get(state, "nodes", "temperatureProbe") or {}
-    probe_now = _get(probe, "current", "celsius")
-    probe_target = _get(probe, "setpoint", "celsius")
-    if probe.get("connected") and probe_now is not None and probe_target is not None:
-        if probe_now >= probe_target:
-            reached[EVENT_PROBE_TARGET_REACHED] = {
-                "probe_celsius": probe_now,
-                "setpoint_celsius": probe_target,
-            }
+    probe = get_nested(state, "nodes", "temperatureProbe") or {}
+    probe_now = get_nested(probe, "current", "celsius")
+    probe_target = get_nested(probe, "setpoint", "celsius")
+    if (
+        probe.get("connected")
+        and probe_now is not None
+        and probe_target is not None
+        and probe_now >= probe_target
+    ):
+        reached[EVENT_PROBE_TARGET_REACHED] = {
+            "probe_celsius": probe_now,
+            "setpoint_celsius": probe_target,
+        }
 
     # timer_finished is tracked by the coordinator (it needs the previous
     # state); see AnovaOvenCoordinator._track_timer.
@@ -89,18 +92,11 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up the cook event entity."""
-    coordinator = entry.runtime_data.coordinator
-    known_devices: set[str] = set()
-
-    @callback
-    def handle_coordinator_update() -> None:
-        new = [d for d in coordinator.devices if d not in known_devices]
-        known_devices.update(new)
-        if new:
-            async_add_entities([AnovaOvenCookEvent(coordinator, d) for d in new])
-
-    handle_coordinator_update()
-    entry.async_on_unload(coordinator.async_add_listener(handle_coordinator_update))
+    async_setup_device_entities(
+        entry,
+        async_add_entities,
+        lambda coordinator, device_id: [AnovaOvenCookEvent(coordinator, device_id)],
+    )
 
 
 class AnovaOvenCookEvent(AnovaOvenEntity, EventEntity):
@@ -108,6 +104,7 @@ class AnovaOvenCookEvent(AnovaOvenEntity, EventEntity):
 
     _attr_event_types = EVENT_TYPES
     _attr_icon = "mdi:chef-hat"
+    _attr_translation_key = "cook"
 
     def __init__(self, coordinator: AnovaOvenCoordinator, device_id: str) -> None:
         super().__init__(coordinator, device_id)
@@ -115,6 +112,7 @@ class AnovaOvenCookEvent(AnovaOvenEntity, EventEntity):
         self._attr_name = "Cook"
         self._primed = False
         self._cooking = False
+        self._cook_id: str | None = None
         self._fired: set[str] = set()
         self._timers_finished = 0
 
@@ -122,18 +120,20 @@ class AnovaOvenCookEvent(AnovaOvenEntity, EventEntity):
     def _handle_coordinator_update(self) -> None:
         state = self.coordinator.get_device_state(self._device_id)
         if state:
+            was_primed = self._primed
             self._process(state)
             finished = (self.coordinator.devices.get(self._device_id) or {}).get(
                 "timer_finished_count", 0
             )
-            if finished > self._timers_finished and self._primed:
+            if was_primed and finished > self._timers_finished:
                 self._fire(EVENT_TIMER_FINISHED, {})
             self._timers_finished = finished
         super()._handle_coordinator_update()
 
     def _process(self, state: dict[str, Any]) -> None:
-        mode = _get(state, "state", "mode")
+        mode = get_nested(state, "state", "mode")
         cooking = bool(mode) and mode != "idle"
+        cook_id = get_nested(state, "cook", "cookId")
         reached = cook_milestones(state)
 
         if not self._primed:
@@ -141,15 +141,29 @@ class AnovaOvenCookEvent(AnovaOvenEntity, EventEntity):
             # restart mid-cook doesn't re-fire old milestones.
             self._primed = True
             self._cooking = cooking
+            self._cook_id = cook_id if cooking else None
             self._fired = set(reached)
             return
 
         if cooking and not self._cooking:
             self._fired = set()
+        elif (
+            cooking
+            and self._cooking
+            and cook_id is not None
+            and self._cook_id is not None
+            and cook_id != self._cook_id
+        ):
+            # A replacement cook started while already cooking: keep milestones
+            # already satisfied right now and allow new ones to fire.
+            self._fired = set(reached)
+
         if not cooking and self._cooking:
             self._fire(EVENT_COOK_ENDED, {})
             self._fired = set()
+
         self._cooking = cooking
+        self._cook_id = cook_id if cooking else None
 
         for event_type, attributes in reached.items():
             if event_type not in self._fired:

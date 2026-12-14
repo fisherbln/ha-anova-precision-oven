@@ -7,15 +7,64 @@
         "data": {
           "token": "Personal Access Token"
         }
+      },
+      "reauth_confirm": {
+        "title": "Re-authenticate Anova Precision Oven",
+        "description": "Your Anova Personal Access Token was rejected. Enter a valid Personal Access Token.",
+        "data": {
+          "token": "Personal Access Token"
+        }
+      },
+      "reconfigure": {
+        "title": "Reconfigure Anova Precision Oven",
+        "description": "Enter a new Anova Personal Access Token.",
+        "data": {
+          "token": "Personal Access Token"
+        }
       }
     },
     "error": {
       "invalid_token": "Invalid token format. Token must start with 'anova-'",
+      "invalid_auth": "Authentication failed. Check that your Personal Access Token is valid and not revoked.",
       "cannot_connect": "Failed to connect to Anova API",
       "unknown": "Unexpected error occurred"
     },
     "abort": {
-      "already_configured": "Device is already configured"
+      "already_configured": "Device is already configured",
+      "reauth_successful": "Re-authentication was successful",
+      "reconfigure_successful": "Reconfiguration was successful"
+    }
+  },
+  "entity": {
+    "event": {
+      "cook": {
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "preheated": "Preheated",
+              "probe_target_reached": "Probe target reached",
+              "timer_finished": "Timer finished",
+              "cook_ended": "Cook ended"
+            }
+          }
+        }
+      }
+    },
+    "sensor": {
+      "mode": {
+        "state": {
+          "idle": "Idle",
+          "preheat": "Preheating",
+          "cook": "Cooking"
+        }
+      },
+      "steam_mode": {
+        "state": {
+          "idle": "Idle",
+          "relative-humidity": "Relative humidity",
+          "steam-percentage": "Steam percentage"
+        }
+      }
     }
   },
   "services": {

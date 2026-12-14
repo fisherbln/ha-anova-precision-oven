@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-import logging
 from typing import Any
 
 from homeassistant.components.binary_sensor import (
@@ -11,13 +10,11 @@ from homeassistant.components.binary_sensor import (
     BinarySensorEntity,
     BinarySensorEntityDescription,
 )
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .coordinator import AnovaOvenConfigEntry, AnovaOvenCoordinator
-from .entity import AnovaOvenEntity
-
-_LOGGER = logging.getLogger(__name__)
+from .entity import AnovaOvenEntity, async_setup_device_entities, get_nested
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -51,12 +48,7 @@ FAULT_FLAGS: tuple[tuple[str, tuple[str, ...]], ...] = (
 
 
 def _flag(state: dict[str, Any], path: tuple[str, ...]) -> bool:
-    current: Any = state
-    for key in path:
-        if not isinstance(current, dict):
-            return False
-        current = current.get(key)
-    return current is True
+    return get_nested(state, *path) is True
 
 
 def _active_faults(state: dict[str, Any]) -> list[str]:
@@ -69,7 +61,9 @@ BINARY_SENSOR_DESCRIPTIONS: tuple[AnovaOvenBinarySensorDescription, ...] = (
         name="Descale required",
         device_class=BinarySensorDeviceClass.PROBLEM,
         icon="mdi:water-alert",
-        is_on_fn=lambda s: _flag(s, ("nodes", "steamGenerators", "boiler", "descaleRequired")),
+        is_on_fn=lambda s: _flag(
+            s, ("nodes", "steamGenerators", "boiler", "descaleRequired")
+        ),
     ),
     AnovaOvenBinarySensorDescription(
         key="fault",
@@ -82,47 +76,40 @@ BINARY_SENSOR_DESCRIPTIONS: tuple[AnovaOvenBinarySensorDescription, ...] = (
         key="connectivity",
         name="Connectivity",
         device_class=BinarySensorDeviceClass.CONNECTIVITY,
-        is_on_fn=lambda s: s.get("systemInfo", {}).get("online", False),
+        is_on_fn=lambda s: bool(get_nested(s, "systemInfo", "online", default=False)),
         extra_attrs_fn=lambda s: {
-            "last_connected": s.get("systemInfo", {}).get(
-                "lastConnectedTimestamp"
+            "last_connected": get_nested(s, "systemInfo", "lastConnectedTimestamp"),
+            "last_disconnected": get_nested(
+                s, "systemInfo", "lastDisconnectedTimestamp"
             ),
-            "last_disconnected": s.get("systemInfo", {}).get(
-                "lastDisconnectedTimestamp"
-            ),
-            "firmware_version": s.get("systemInfo", {}).get("firmwareVersion"),
-            "hardware_version": s.get("systemInfo", {}).get("hardwareVersion"),
+            "firmware_version": get_nested(s, "systemInfo", "firmwareVersion"),
+            "hardware_version": get_nested(s, "systemInfo", "hardwareVersion"),
         },
     ),
     AnovaOvenBinarySensorDescription(
         key="door",
         name="Door",
         device_class=BinarySensorDeviceClass.DOOR,
-        is_on_fn=lambda s: not s.get("nodes", {})
-        .get("door", {})
-        .get("closed", True),
+        is_on_fn=lambda s: not get_nested(s, "nodes", "door", "closed", default=True),
     ),
     AnovaOvenBinarySensorDescription(
         key="water_tank",
         name="Water tank",
         device_class=BinarySensorDeviceClass.PROBLEM,
-        is_on_fn=lambda s: s.get("nodes", {})
-        .get("waterTank", {})
-        .get("empty", False),
+        is_on_fn=lambda s: bool(
+            get_nested(s, "nodes", "waterTank", "empty", default=False)
+        ),
         extra_attrs_fn=lambda s: {
-            "descale_required": s.get("nodes", {})
-            .get("steamGenerators", {})
-            .get("boiler", {})
-            .get("descaleRequired", False),
+            "descale_required": _flag(
+                s, ("nodes", "steamGenerators", "boiler", "descaleRequired")
+            ),
         },
     ),
     AnovaOvenBinarySensorDescription(
         key="vent",
         name="Vent",
         device_class=BinarySensorDeviceClass.OPENING,
-        is_on_fn=lambda s: s.get("nodes", {})
-        .get("vent", {})
-        .get("open", False),
+        is_on_fn=lambda s: bool(get_nested(s, "nodes", "vent", "open", default=False)),
     ),
 )
 
@@ -133,35 +120,14 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up Anova Oven binary sensors based on a config entry."""
-    coordinator = entry.runtime_data.coordinator
-
-    known_devices: set[str] = set()
-
-    def create_entities_for_device(device_id: str) -> None:
-        if device_id in known_devices:
-            return
-
-        known_devices.add(device_id)
-        entities = [
+    async_setup_device_entities(
+        entry,
+        async_add_entities,
+        lambda coordinator, device_id: [
             AnovaOvenBinarySensor(coordinator, device_id, description)
             for description in BINARY_SENSOR_DESCRIPTIONS
-        ]
-        async_add_entities(entities)
-        _LOGGER.debug(
-            "Created %d binary sensor entities for device %s",
-            len(entities),
-            device_id,
-        )
-
-    for device_id in coordinator.devices:
-        create_entities_for_device(device_id)
-
-    @callback
-    def handle_coordinator_update() -> None:
-        for device_id in coordinator.devices:
-            create_entities_for_device(device_id)
-
-    entry.async_on_unload(coordinator.async_add_listener(handle_coordinator_update))
+        ],
+    )
 
 
 class AnovaOvenBinarySensor(AnovaOvenEntity, BinarySensorEntity):

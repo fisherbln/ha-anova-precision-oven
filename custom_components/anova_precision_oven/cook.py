@@ -6,17 +6,19 @@ client (github.com/anova-culinary/developer-project-wifi).
 """
 from __future__ import annotations
 
-from collections.abc import Iterable
 import copy
-from typing import Any
 import uuid
+from collections.abc import Iterable
+from typing import Any
 
 from .const import (
+    COOK_MODE_DRY,
     COOK_MODE_SOUS_VIDE,
     HEATING_ELEMENTS,
     OVEN_TYPE_V2,
     PROBE_MAX_CELSIUS,
     PROBE_MIN_CELSIUS,
+    RACK_POSITIONS,
     TEMP_MAX_BOTTOM_ONLY_CELSIUS,
     TEMP_MAX_CELSIUS,
     TEMP_MAX_WET_CELSIUS,
@@ -39,7 +41,7 @@ def setpoint(celsius: float) -> dict[str, float]:
 def build_cook_stages(
     *,
     temperature_c: float,
-    mode: str = "dry",
+    mode: str = COOK_MODE_DRY,
     heating_elements: Iterable[str] = ("rear",),
     fan_speed: int = 100,
     steam: int | None = None,
@@ -63,6 +65,15 @@ def build_cook_stages(
     - fan_speed only applies with top/bottom elements and no steam; the rear
       element or any steam locks the fan at 100, as in the Anova app.
     """
+    if mode not in (COOK_MODE_DRY, COOK_MODE_SOUS_VIDE):
+        raise CookValidationError(
+            f"Unknown cook mode: {mode!r} (expected {COOK_MODE_DRY!r} or {COOK_MODE_SOUS_VIDE!r})"
+        )
+    if rack_position not in RACK_POSITIONS:
+        raise CookValidationError(
+            f"Rack position must be one of {RACK_POSITIONS}, got {rack_position!r}"
+        )
+
     elements = {e.lower() for e in heating_elements}
     if unknown := elements - set(HEATING_ELEMENTS):
         raise CookValidationError(f"Unknown heating element(s): {sorted(unknown)}")
@@ -157,6 +168,8 @@ def retarget_stages(
     active_stage_id: str | None,
     temperature_c: float,
     timer_remaining_s: int | None = None,
+    *,
+    timer_finished: bool = False,
 ) -> list[dict[str, Any]] | None:
     """Return the rest of a running cook with a new temperature.
 
@@ -164,7 +177,8 @@ def retarget_stages(
     of the active stage and the stages after it. The active stage gets the
     new temperature, and so do later stages that shared its old setpoint
     (a preheat and its cook stage, say); stages with their own temperatures
-    keep them. A running timer carries over its remaining time. Returns None
+    keep them. A running or paused timer carries over its remaining time;
+    a finished timer is stripped so holding doesn't restart it. Returns None
     when the active stage can't be found.
     """
     index = next(
@@ -188,6 +202,13 @@ def retarget_stages(
     mode, active_bulb = bulb(remaining[0])
     old = (active_bulb.get("setpoint") or {}).get("celsius")
     max_c = TEMP_MAX_WET_CELSIUS if mode == "wet" else TEMP_MAX_CELSIUS
+    elements = remaining[0].get("heatingElements")
+    if isinstance(elements, dict):
+        on_elements = {
+            k for k, v in elements.items() if isinstance(v, dict) and v.get("on")
+        }
+        if mode != "wet" and on_elements == {"bottom"}:
+            max_c = TEMP_MAX_BOTTOM_ONLY_CELSIUS
     if not TEMP_MIN_CELSIUS <= temperature_c <= max_c:
         raise CookValidationError(
             f"Temperature must be between {TEMP_MIN_CELSIUS} and {max_c} °C"
@@ -199,7 +220,10 @@ def retarget_stages(
         if position == 0 or (stage_mode == mode and current == old):
             stage_bulb["setpoint"] = setpoint(temperature_c)
 
-    if timer_remaining_s and isinstance(remaining[0].get("timer"), dict):
+    if timer_finished and remaining[0].get("type") != "preheat":
+        remaining[0].pop("timer", None)
+        remaining[0].pop("timerAdded", None)
+    elif timer_remaining_s and isinstance(remaining[0].get("timer"), dict):
         remaining[0]["timer"]["initial"] = int(timer_remaining_s)
     return remaining
 

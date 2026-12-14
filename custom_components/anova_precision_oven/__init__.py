@@ -1,8 +1,12 @@
 """The Anova Precision Oven integration."""
 from __future__ import annotations
 
-from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.const import (
+    EVENT_HOMEASSISTANT_STARTED,
+    EVENT_HOMEASSISTANT_STOP,
+    Platform,
+)
+from homeassistant.core import Event, HomeAssistant
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
@@ -33,25 +37,26 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: AnovaOvenConfigEntry) -> bool:
     """Set up Anova Precision Oven from a config entry."""
-    coordinator = AnovaOvenCoordinator(hass, entry.data[CONF_TOKEN])
+    coordinator = AnovaOvenCoordinator(hass, entry.data[CONF_TOKEN], entry)
     entry.runtime_data = AnovaOvenRuntimeData(coordinator=coordinator)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
+    async def _stop_websocket(_event: Event) -> None:
+        await coordinator.stop_websocket()
+
+    entry.async_on_unload(
+        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _stop_websocket)
+    )
+
     if hass.is_running:
-        hass.async_create_background_task(
-            coordinator.start_websocket(),
-            "anova_precision_oven_websocket",
-        )
+        await coordinator.start_websocket()
     else:
-        async def _start_websocket(_event):
-            hass.async_create_background_task(
-                coordinator.start_websocket(),
-                "anova_precision_oven_websocket",
-            )
+        async def _start_websocket(_event: Event) -> None:
+            await coordinator.start_websocket()
 
         entry.async_on_unload(
-            hass.bus.async_listen_once("homeassistant_started", _start_websocket)
+            hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _start_websocket)
         )
 
     return True

@@ -7,11 +7,11 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.anova_precision_oven.const import DOMAIN
 
-DEVICE_ID = "01237909c1bb01cb01"
+DEVICE_ID = "001122334455667788"
 
 # Idle state captured from a real oven_v1 (firmware 2.1.16) via diagnostics.
 IDLE_STATE: dict[str, Any] = {
@@ -64,12 +64,6 @@ def idle_state() -> dict[str, Any]:
     return copy.deepcopy(IDLE_STATE)
 
 
-@pytest.fixture(autouse=True)
-def auto_enable_custom_integrations(enable_custom_integrations):
-    """Enable custom integrations in all tests."""
-    yield
-
-
 class FakeWebSocket:
     """Records sent messages; optionally answers each with a RESPONSE."""
 
@@ -100,7 +94,7 @@ class FakeWebSocket:
 async def setup_oven(hass):
     """Set up the integration with a fake websocket and one idle v1 oven."""
     entry = MockConfigEntry(
-        domain=DOMAIN, data={"token": "anova-test"}, unique_id="anova-test"
+        domain=DOMAIN, data={"token": "anova-test"}, unique_id="0123456789abcdef"
     )
     entry.add_to_hass(hass)
     ws = FakeWebSocket()

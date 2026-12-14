@@ -13,7 +13,7 @@ Full telemetry for the oven, plus control:
 - **Climate entity:** quick on/off and target temperature (simple dry cook).
 - **`start_cook` action:** dry or sous vide, heating elements, fan, steam, vent, rack, probe target or timer, preheat, wait-for-start. See [Actions](#actions).
 - **`start_custom_cook` action:** any multi-stage recipe from raw stages.
-- **Lamp switch.**
+- **Switches:** oven lamp and stop-when-timer-finishes toggle.
 
 `start_cook` builds v1 stages. On a v2 oven, use `start_custom_cook` with v2 stages (untested).
 
@@ -34,11 +34,11 @@ Anova Precision Cooker (APC sous vide circulator). That's a different product wi
 |---|---|
 | Dry temperature | Current dry bulb temperature |
 | Wet temperature | Current wet bulb temperature |
-| Probe temperature | Meat probe temperature (when connected) |
+| Probe temperature | Meat probe temperature (`unknown` when unplugged) |
 | Humidity | Current relative humidity |
 | Timer | Cook timer remaining (seconds) |
 | Mode | `idle` / `preheat` / `cook` |
-| Dry / Wet / Probe temperature setpoint | Target temperatures from whatever cook is running |
+| Dry / Wet / Probe temperature setpoint | Target temperatures from whatever cook is running (`unknown` when inactive) |
 | Humidity setpoint | Target humidity percentage |
 | Fan speed | Current fan speed percentage |
 | Rack position | Current rack position |
@@ -80,9 +80,10 @@ A restart mid-cook doesn't re-fire milestones already reached. Trigger on it wit
 
 `OFF` and `HEAT` HVAC modes, target temperature 25-250 C. See [Climate Entity Behavior](#climate-entity-behavior).
 
-### Switch (1)
+### Switches (2)
 
-Lamp on/off.
+- **Lamp:** Oven light on/off.
+- **Stop when timer finishes:** Arms or disarms auto-stop when the active cook's timer runs out (synced with `start_cook`'s `stop_when_done` option and usable mid-cook for cooks started from the oven or Anova app).
 
 ## Climate Entity Behavior
 
@@ -121,7 +122,6 @@ target:
 data:
   temperature: 350
   heating_elements: [top, rear]
-  fan_speed: 80
   steam: 20
   duration:
     minutes: 25
@@ -144,7 +144,7 @@ Errors the oven sends back for a command are raised in Home Assistant instead of
 ## Development
 
 ```
-pip install pytest-homeassistant-custom-component
+pip install pytest-homeassistant
 pytest
 ```
 
@@ -166,9 +166,9 @@ Copy `custom_components/anova_precision_oven/` into your HA config's `custom_com
 
 ## Configuration
 
-**Settings > Devices & Services > Add Integration > Anova Precision Oven**, then paste your Personal Access Token (starts with `anova-`).
+**Settings > Devices & Services > Add Integration > Anova Precision Oven**, then paste your Personal Access Token (starts with `anova-`). You can update a token later via **Reconfigure**, or when prompted by a **Re-authenticate** repair if a token is revoked.
 
-Tokens are documented in Anova's [authentication guide](https://developer.anovaculinary.com/docs/devices/wifi/authentication). Max 10 PATs per account. WebSocket connections time out after 30 minutes of inactivity; the integration auto-reconnects.
+Tokens are documented in Anova's [authentication guide](https://developer.anovaculinary.com/docs/devices/wifi/authentication). Max 10 PATs per account. WebSocket connections time out after 30 minutes of inactivity; the integration auto-reconnects with exponential backoff.
 
 ## License
 

@@ -38,8 +38,12 @@ async def async_get_config_entry_diagnostics(
             "unique_id": entry.unique_id,
         },
         "coordinator": {
-            "running": coordinator._running,
+            "running": coordinator.running,
+            "connected": coordinator.connected,
             "device_count": len(coordinator.devices),
-            "devices": async_redact_data(coordinator.devices, TO_REDACT),
+            "devices": [
+                async_redact_data(dev, TO_REDACT)
+                for dev in coordinator.devices.values()
+            ],
         },
     }

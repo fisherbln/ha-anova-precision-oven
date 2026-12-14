@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-import logging
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -18,26 +17,12 @@ from homeassistant.const import (
     UnitOfTemperature,
     UnitOfTime,
 )
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .coordinator import AnovaOvenConfigEntry, AnovaOvenCoordinator
-from .entity import AnovaOvenEntity
-
-_LOGGER = logging.getLogger(__name__)
-
-
-def _get_nested(state: dict, *keys: str, default: Any = None) -> Any:
-    """Safely traverse nested dicts."""
-    current = state
-    for key in keys:
-        if not isinstance(current, dict):
-            return default
-        current = current.get(key)
-        if current is None:
-            return default
-    return current
+from .entity import AnovaOvenEntity, async_setup_device_entities, get_nested
 
 
 def _cook(state: dict[str, Any]) -> dict[str, Any]:
@@ -65,12 +50,12 @@ def _active_stage(state: dict[str, Any]) -> tuple[int | None, dict[str, Any]]:
 
 
 def _watts(state: dict[str, Any], *path: str) -> int:
-    value = _get_nested(state, "nodes", *path, "watts")
+    value = get_nested(state, "nodes", *path, "watts")
     return value if isinstance(value, (int, float)) else 0
 
 
 def _total_watts(state: dict[str, Any]) -> int | None:
-    if not isinstance(_get_nested(state, "nodes", "heatingElements"), dict):
+    if not isinstance(get_nested(state, "nodes", "heatingElements"), dict):
         return None
     return sum(
         (
@@ -99,7 +84,6 @@ class AnovaOvenSensorDescription(SensorEntityDescription):
 
     value_fn: Callable[[dict[str, Any]], Any]
     extra_attrs_fn: Callable[[dict[str, Any]], dict[str, Any]] | None = None
-    available_fn: Callable[[dict[str, Any]], bool] | None = None
 
 
 SENSOR_DESCRIPTIONS: tuple[AnovaOvenSensorDescription, ...] = (
@@ -109,17 +93,18 @@ SENSOR_DESCRIPTIONS: tuple[AnovaOvenSensorDescription, ...] = (
         device_class=SensorDeviceClass.TEMPERATURE,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
-        value_fn=lambda s: _get_nested(
+        suggested_display_precision=1,
+        value_fn=lambda s: get_nested(
             s, "nodes", "temperatureBulbs", "dry", "current", "celsius"
         ),
         extra_attrs_fn=lambda s: {
-            "setpoint_celsius": _get_nested(
+            "setpoint_celsius": get_nested(
                 s, "nodes", "temperatureBulbs", "dry", "setpoint", "celsius"
             ),
-            "setpoint_fahrenheit": _get_nested(
+            "setpoint_fahrenheit": get_nested(
                 s, "nodes", "temperatureBulbs", "dry", "setpoint", "fahrenheit"
             ),
-            "fahrenheit": _get_nested(
+            "fahrenheit": get_nested(
                 s, "nodes", "temperatureBulbs", "dry", "current", "fahrenheit"
             ),
         },
@@ -130,17 +115,18 @@ SENSOR_DESCRIPTIONS: tuple[AnovaOvenSensorDescription, ...] = (
         device_class=SensorDeviceClass.TEMPERATURE,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
-        value_fn=lambda s: _get_nested(
+        suggested_display_precision=1,
+        value_fn=lambda s: get_nested(
             s, "nodes", "temperatureBulbs", "wet", "current", "celsius"
         ),
         extra_attrs_fn=lambda s: {
-            "setpoint_celsius": _get_nested(
+            "setpoint_celsius": get_nested(
                 s, "nodes", "temperatureBulbs", "wet", "setpoint", "celsius"
             ),
-            "setpoint_fahrenheit": _get_nested(
+            "setpoint_fahrenheit": get_nested(
                 s, "nodes", "temperatureBulbs", "wet", "setpoint", "fahrenheit"
             ),
-            "fahrenheit": _get_nested(
+            "fahrenheit": get_nested(
                 s, "nodes", "temperatureBulbs", "wet", "current", "fahrenheit"
             ),
         },
@@ -151,25 +137,23 @@ SENSOR_DESCRIPTIONS: tuple[AnovaOvenSensorDescription, ...] = (
         device_class=SensorDeviceClass.TEMPERATURE,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
-        available_fn=lambda s: bool(
-            _get_nested(s, "nodes", "temperatureProbe", "connected")
-        ),
-        value_fn=lambda s: _get_nested(
+        suggested_display_precision=1,
+        value_fn=lambda s: get_nested(
             s, "nodes", "temperatureProbe", "current", "celsius"
         )
-        if _get_nested(s, "nodes", "temperatureProbe", "connected")
+        if get_nested(s, "nodes", "temperatureProbe", "connected")
         else None,
         extra_attrs_fn=lambda s: {
-            "connected": _get_nested(
+            "connected": get_nested(
                 s, "nodes", "temperatureProbe", "connected", default=False
             ),
-            "setpoint_celsius": _get_nested(
+            "setpoint_celsius": get_nested(
                 s, "nodes", "temperatureProbe", "setpoint", "celsius"
             ),
-            "setpoint_fahrenheit": _get_nested(
+            "setpoint_fahrenheit": get_nested(
                 s, "nodes", "temperatureProbe", "setpoint", "fahrenheit"
             ),
-            "fahrenheit": _get_nested(
+            "fahrenheit": get_nested(
                 s, "nodes", "temperatureProbe", "current", "fahrenheit"
             ),
         },
@@ -180,7 +164,8 @@ SENSOR_DESCRIPTIONS: tuple[AnovaOvenSensorDescription, ...] = (
         device_class=SensorDeviceClass.HUMIDITY,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=PERCENTAGE,
-        value_fn=lambda s: _get_nested(
+        suggested_display_precision=0,
+        value_fn=lambda s: get_nested(
             s, "nodes", "steamGenerators", "relativeHumidity", "current"
         ),
     ),
@@ -188,25 +173,27 @@ SENSOR_DESCRIPTIONS: tuple[AnovaOvenSensorDescription, ...] = (
         key="timer",
         name="Timer",
         device_class=SensorDeviceClass.DURATION,
-        state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfTime.SECONDS,
-        value_fn=lambda s: _get_nested(s, "nodes", "timer", "current"),
+        value_fn=lambda s: get_nested(s, "nodes", "timer", "current"),
         extra_attrs_fn=lambda s: {
-            "mode": _get_nested(s, "nodes", "timer", "mode"),
-            "initial": _get_nested(s, "nodes", "timer", "initial"),
-            "start_type": _get_nested(s, "nodes", "timer", "startType"),
+            "mode": get_nested(s, "nodes", "timer", "mode"),
+            "initial": get_nested(s, "nodes", "timer", "initial"),
+            "start_type": get_nested(s, "nodes", "timer", "startType"),
         },
     ),
     AnovaOvenSensorDescription(
         key="mode",
         name="Mode",
         icon="mdi:chef-hat",
-        value_fn=lambda s: _get_nested(s, "state", "mode"),
+        device_class=SensorDeviceClass.ENUM,
+        options=["idle", "preheat", "cook"],
+        translation_key="mode",
+        value_fn=lambda s: get_nested(s, "state", "mode"),
         extra_attrs_fn=lambda s: {
-            "temperature_mode": _get_nested(s, "nodes", "temperatureBulbs", "mode"),
-            "temperature_unit": _get_nested(s, "state", "temperatureUnit"),
-            "firmware_version": _get_nested(s, "systemInfo", "firmwareVersion"),
-            "hardware_version": _get_nested(s, "systemInfo", "hardwareVersion"),
+            "temperature_mode": get_nested(s, "nodes", "temperatureBulbs", "mode"),
+            "temperature_unit": get_nested(s, "state", "temperatureUnit"),
+            "firmware_version": get_nested(s, "systemInfo", "firmwareVersion"),
+            "hardware_version": get_nested(s, "systemInfo", "hardwareVersion"),
         },
     ),
     AnovaOvenSensorDescription(
@@ -214,7 +201,8 @@ SENSOR_DESCRIPTIONS: tuple[AnovaOvenSensorDescription, ...] = (
         name="Dry temperature setpoint",
         device_class=SensorDeviceClass.TEMPERATURE,
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
-        value_fn=lambda s: _get_nested(
+        suggested_display_precision=1,
+        value_fn=lambda s: get_nested(
             s, "nodes", "temperatureBulbs", "dry", "setpoint", "celsius"
         ),
     ),
@@ -223,32 +211,32 @@ SENSOR_DESCRIPTIONS: tuple[AnovaOvenSensorDescription, ...] = (
         name="Wet temperature setpoint",
         device_class=SensorDeviceClass.TEMPERATURE,
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
-        available_fn=lambda s: _get_nested(
-            s, "nodes", "temperatureBulbs", "mode"
-        )
-        == "wet",
-        value_fn=lambda s: _get_nested(
+        suggested_display_precision=1,
+        value_fn=lambda s: get_nested(
             s, "nodes", "temperatureBulbs", "wet", "setpoint", "celsius"
-        ),
+        )
+        if get_nested(s, "nodes", "temperatureBulbs", "mode") == "wet"
+        else None,
     ),
     AnovaOvenSensorDescription(
         key="probe_setpoint",
         name="Probe temperature setpoint",
         device_class=SensorDeviceClass.TEMPERATURE,
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
-        available_fn=lambda s: bool(
-            _get_nested(s, "nodes", "temperatureProbe", "connected")
-        ),
-        value_fn=lambda s: _get_nested(
+        suggested_display_precision=1,
+        value_fn=lambda s: get_nested(
             s, "nodes", "temperatureProbe", "setpoint", "celsius"
-        ),
+        )
+        if get_nested(s, "nodes", "temperatureProbe", "connected")
+        else None,
     ),
     AnovaOvenSensorDescription(
         key="humidity_setpoint",
         name="Humidity setpoint",
         device_class=SensorDeviceClass.HUMIDITY,
         native_unit_of_measurement=PERCENTAGE,
-        value_fn=lambda s: _get_nested(
+        suggested_display_precision=0,
+        value_fn=lambda s: get_nested(
             s, "nodes", "steamGenerators", "relativeHumidity", "setpoint"
         ),
     ),
@@ -258,7 +246,8 @@ SENSOR_DESCRIPTIONS: tuple[AnovaOvenSensorDescription, ...] = (
         icon="mdi:fan",
         native_unit_of_measurement=PERCENTAGE,
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda s: _get_nested(s, "nodes", "fan", "speed"),
+        suggested_display_precision=0,
+        value_fn=lambda s: get_nested(s, "nodes", "fan", "speed"),
     ),
     AnovaOvenSensorDescription(
         key="rack_position",
@@ -276,8 +265,8 @@ SENSOR_DESCRIPTIONS: tuple[AnovaOvenSensorDescription, ...] = (
             "manual": "Manual",
             "on-detection": "On detection",
         }.get(
-            _get_nested(s, "nodes", "timer", "startType") or "",
-            _get_nested(s, "nodes", "timer", "startType"),
+            get_nested(s, "nodes", "timer", "startType") or "",
+            get_nested(s, "nodes", "timer", "startType"),
         ),
     ),
     AnovaOvenSensorDescription(
@@ -286,13 +275,13 @@ SENSOR_DESCRIPTIONS: tuple[AnovaOvenSensorDescription, ...] = (
         icon="mdi:heating-coil",
         value_fn=lambda s: _heating_elements_value(s),
         extra_attrs_fn=lambda s: {
-            "top": _get_nested(
+            "top": get_nested(
                 s, "nodes", "heatingElements", "top", "on", default=False
             ),
-            "bottom": _get_nested(
+            "bottom": get_nested(
                 s, "nodes", "heatingElements", "bottom", "on", default=False
             ),
-            "rear": _get_nested(
+            "rear": get_nested(
                 s, "nodes", "heatingElements", "rear", "on", default=False
             ),
         },
@@ -302,14 +291,14 @@ SENSOR_DESCRIPTIONS: tuple[AnovaOvenSensorDescription, ...] = (
         name="Firmware version",
         icon="mdi:chip",
         entity_category=EntityCategory.DIAGNOSTIC,
-        value_fn=lambda s: _get_nested(s, "systemInfo", "firmwareVersion"),
+        value_fn=lambda s: get_nested(s, "systemInfo", "firmwareVersion"),
     ),
     AnovaOvenSensorDescription(
         key="hardware",
         name="Hardware version",
         icon="mdi:chip",
         entity_category=EntityCategory.DIAGNOSTIC,
-        value_fn=lambda s: _get_nested(s, "systemInfo", "hardwareVersion"),
+        value_fn=lambda s: get_nested(s, "systemInfo", "hardwareVersion"),
     ),
     AnovaOvenSensorDescription(
         key="cook_session",
@@ -342,19 +331,21 @@ SENSOR_DESCRIPTIONS: tuple[AnovaOvenSensorDescription, ...] = (
         key="cook_elapsed",
         name="Cook time",
         device_class=SensorDeviceClass.DURATION,
-        state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfTime.SECONDS,
         value_fn=lambda s: _cook(s).get("secondsElapsed")
-        if _get_nested(s, "state", "mode") not in (None, "idle")
+        if get_nested(s, "state", "mode") not in (None, "idle")
         else 0,
     ),
     AnovaOvenSensorDescription(
         key="steam_mode",
         name="Steam mode",
         icon="mdi:kettle-steam",
-        value_fn=lambda s: _get_nested(s, "nodes", "steamGenerators", "mode"),
+        device_class=SensorDeviceClass.ENUM,
+        options=["idle", "relative-humidity", "steam-percentage"],
+        translation_key="steam_mode",
+        value_fn=lambda s: get_nested(s, "nodes", "steamGenerators", "mode"),
         extra_attrs_fn=lambda s: {
-            "steam_percentage_setpoint": _get_nested(
+            "steam_percentage_setpoint": get_nested(
                 s, "nodes", "steamGenerators", "steamPercentage", "setpoint"
             ),
         },
@@ -365,6 +356,7 @@ SENSOR_DESCRIPTIONS: tuple[AnovaOvenSensorDescription, ...] = (
         device_class=SensorDeviceClass.POWER,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfPower.WATT,
+        suggested_display_precision=0,
         value_fn=_total_watts,
     ),
     *(
@@ -374,8 +366,9 @@ SENSOR_DESCRIPTIONS: tuple[AnovaOvenSensorDescription, ...] = (
             device_class=SensorDeviceClass.POWER,
             state_class=SensorStateClass.MEASUREMENT,
             native_unit_of_measurement=UnitOfPower.WATT,
+            suggested_display_precision=0,
             entity_registry_enabled_default=False,
-            value_fn=lambda s, path=path: _get_nested(s, "nodes", *path, "watts"),
+            value_fn=lambda s, path=path: get_nested(s, "nodes", *path, "watts"),
         )
         for part, label, path in (
             ("top", "Top element", ("heatingElements", "top")),
@@ -390,16 +383,16 @@ SENSOR_DESCRIPTIONS: tuple[AnovaOvenSensorDescription, ...] = (
 
 def _heating_elements_value(state: dict[str, Any]) -> str | None:
     """Compute combined heating elements display value."""
-    elements = _get_nested(state, "nodes", "heatingElements")
+    elements = get_nested(state, "nodes", "heatingElements")
     if not isinstance(elements, dict):
         return None
 
     active = []
-    if _get_nested(elements, "top", "on", default=False):
+    if get_nested(elements, "top", "on", default=False):
         active.append("Top")
-    if _get_nested(elements, "bottom", "on", default=False):
+    if get_nested(elements, "bottom", "on", default=False):
         active.append("Bottom")
-    if _get_nested(elements, "rear", "on", default=False):
+    if get_nested(elements, "rear", "on", default=False):
         active.append("Rear")
 
     if not active:
@@ -415,41 +408,14 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up Anova Oven sensors based on a config entry."""
-    coordinator = entry.runtime_data.coordinator
-
-    known_devices: set[str] = set()
-
-    def create_entities_for_device(device_id: str) -> None:
-        if device_id in known_devices:
-            return
-
-        known_devices.add(device_id)
-
-        entities: list[AnovaOvenSensor] = []
-        for description in SENSOR_DESCRIPTIONS:
-            try:
-                entities.append(
-                    AnovaOvenSensor(coordinator, device_id, description)
-                )
-            except Exception:
-                _LOGGER.error(
-                    "Failed to create %s sensor", description.key, exc_info=True
-                )
-
-        async_add_entities(entities)
-        _LOGGER.debug(
-            "Created %d sensor entities for device %s", len(entities), device_id
-        )
-
-    for device_id in coordinator.devices:
-        create_entities_for_device(device_id)
-
-    @callback
-    def handle_coordinator_update() -> None:
-        for device_id in coordinator.devices:
-            create_entities_for_device(device_id)
-
-    entry.async_on_unload(coordinator.async_add_listener(handle_coordinator_update))
+    async_setup_device_entities(
+        entry,
+        async_add_entities,
+        lambda coordinator, device_id: [
+            AnovaOvenSensor(coordinator, device_id, description)
+            for description in SENSOR_DESCRIPTIONS
+        ],
+    )
 
 
 class AnovaOvenSensor(AnovaOvenEntity, SensorEntity):
@@ -469,18 +435,6 @@ class AnovaOvenSensor(AnovaOvenEntity, SensorEntity):
         super().__init__(coordinator, device_id)
         self.entity_description = description
         self._attr_unique_id = f"{device_id}_{description.key}"
-
-    @property
-    def available(self) -> bool:
-        """Return if entity is available."""
-        if not super().available:
-            return False
-        if self.entity_description.available_fn is not None:
-            state = self.coordinator.get_device_state(self._device_id)
-            if not state:
-                return False
-            return self.entity_description.available_fn(state)
-        return True
 
     @property
     def native_value(self) -> Any:

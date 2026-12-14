@@ -71,11 +71,35 @@ def test_dry_steam_percentage_and_probe():
         {"temperature_c": 150, "probe_temperature_c": 60, "duration_s": 60},
         {"temperature_c": 150, "probe_temperature_c": 120},
         {"temperature_c": 150, "preheat": False, "wait_for_start": True},
+        {"temperature_c": 150, "mode": "broil"},
+        {"temperature_c": 150, "rack_position": 6},
     ],
 )
 def test_invalid_settings_rejected(kwargs):
     with pytest.raises(CookValidationError):
         build_cook_stages(**kwargs)
+
+
+def test_retarget_enforces_bottom_only_limit():
+    from custom_components.anova_precision_oven.cook import retarget_stages
+
+    stages = build_cook_stages(
+        temperature_c=150, heating_elements=["bottom"], preheat=False
+    )
+    with pytest.raises(CookValidationError):
+        retarget_stages(stages, stages[0]["id"], 200)
+
+
+def test_retarget_strips_finished_timer_and_preserves_paused_timer():
+    from custom_components.anova_precision_oven.cook import retarget_stages
+
+    stages = build_cook_stages(temperature_c=150, preheat=False, duration_s=600)
+    finished = retarget_stages(stages, stages[0]["id"], 175, timer_finished=True)
+    assert "timer" not in finished[0]
+    assert "timerAdded" not in finished[0]
+
+    paused = retarget_stages(stages, stages[0]["id"], 175, timer_remaining_s=180)
+    assert paused[0]["timer"] == {"initial": 180}
 
 
 def test_v1_and_v2_wrappers():

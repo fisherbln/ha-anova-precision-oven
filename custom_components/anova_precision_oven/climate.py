@@ -2,8 +2,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
-import uuid
+from typing import Any, ClassVar
 
 from homeassistant.components.climate import (
     ClimateEntity,
@@ -12,7 +11,7 @@ from homeassistant.components.climate import (
     HVACMode,
 )
 from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util.unit_conversion import TemperatureConverter
@@ -34,8 +33,6 @@ from .const import (
     CMD_APO_START,
     CMD_APO_STOP,
     COOK_MODE_DRY,
-    DEFAULT_FAN_SPEED,
-    DEFAULT_HUMIDITY,
     DEFAULT_TEMPERATURE_CELSIUS,
     OVEN_TYPE_V1,
     OVEN_TYPE_V2,
@@ -50,7 +47,7 @@ from .cook import (
     retarget_stages,
 )
 from .coordinator import AnovaOvenConfigEntry, AnovaOvenCoordinator
-from .entity import AnovaOvenEntity
+from .entity import AnovaOvenEntity, async_setup_device_entities, get_nested
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -67,27 +64,11 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up Anova Oven climate based on a config entry."""
-    coordinator = entry.runtime_data.coordinator
-
-    known_devices: set[str] = set()
-
-    def create_entities_for_device(device_id: str) -> None:
-        if device_id in known_devices:
-            return
-
-        known_devices.add(device_id)
-        async_add_entities([AnovaOvenClimate(coordinator, device_id)])
-        _LOGGER.debug("Created climate entity for device %s", device_id)
-
-    for device_id in coordinator.devices:
-        create_entities_for_device(device_id)
-
-    @callback
-    def handle_coordinator_update() -> None:
-        for device_id in coordinator.devices:
-            create_entities_for_device(device_id)
-
-    entry.async_on_unload(coordinator.async_add_listener(handle_coordinator_update))
+    async_setup_device_entities(
+        entry,
+        async_add_entities,
+        lambda coordinator, device_id: [AnovaOvenClimate(coordinator, device_id)],
+    )
 
 
 class AnovaOvenClimate(AnovaOvenEntity, ClimateEntity):
@@ -99,7 +80,7 @@ class AnovaOvenClimate(AnovaOvenEntity, ClimateEntity):
         | ClimateEntityFeature.TURN_ON
         | ClimateEntityFeature.TURN_OFF
     )
-    _attr_hvac_modes = [HVACMode.OFF, HVACMode.HEAT]
+    _attr_hvac_modes: ClassVar[list[HVACMode]] = [HVACMode.OFF, HVACMode.HEAT]
     _attr_min_temp = TEMP_MIN_CELSIUS
     _attr_max_temp = TEMP_MAX_CELSIUS
     _attr_target_temperature_step = 5
@@ -123,7 +104,7 @@ class AnovaOvenClimate(AnovaOvenEntity, ClimateEntity):
         if not state:
             return HVACMode.OFF
 
-        mode = state.get("state", {}).get("mode", "idle")
+        mode = get_nested(state, "state", "mode", default="idle")
         return HVAC_MODE_MAPPING.get(mode, HVACMode.OFF)
 
     @property
@@ -133,7 +114,7 @@ class AnovaOvenClimate(AnovaOvenEntity, ClimateEntity):
         if not state:
             return HVACAction.OFF
 
-        mode = state.get("state", {}).get("mode", "idle")
+        mode = get_nested(state, "state", "mode", default="idle")
         if mode == "preheat":
             return HVACAction.PREHEATING
         if mode == "cook":
@@ -147,8 +128,8 @@ class AnovaOvenClimate(AnovaOvenEntity, ClimateEntity):
         if not state:
             return None
 
-        bulbs = state.get("nodes", {}).get("temperatureBulbs", {})
-        return bulbs.get(bulbs.get("mode", "dry"), {}).get("current", {}).get("celsius")
+        bulb = get_nested(state, "nodes", "temperatureBulbs", "mode", default="dry")
+        return get_nested(state, "nodes", "temperatureBulbs", bulb, "current", "celsius")
 
     @property
     def native_target_temperature(self) -> float | None:
@@ -159,8 +140,8 @@ class AnovaOvenClimate(AnovaOvenEntity, ClimateEntity):
 
         if self.hvac_mode == HVACMode.OFF and self._pending_target is not None:
             return self._pending_target
-        bulbs = state.get("nodes", {}).get("temperatureBulbs", {})
-        return bulbs.get(bulbs.get("mode", "dry"), {}).get("setpoint", {}).get("celsius")
+        bulb = get_nested(state, "nodes", "temperatureBulbs", "mode", default="dry")
+        return get_nested(state, "nodes", "temperatureBulbs", bulb, "setpoint", "celsius")
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -169,22 +150,22 @@ class AnovaOvenClimate(AnovaOvenEntity, ClimateEntity):
         if not state:
             return {}
 
-        nodes = state.get("nodes", {})
-        temp_bulbs = nodes.get("temperatureBulbs", {})
-        timer = nodes.get("timer", {})
-        steam = nodes.get("steamGenerators", {})
-
-        attrs = {
-            "temperature_mode": temp_bulbs.get("mode"),
-            "timer_mode": timer.get("mode"),
-            "timer_current": timer.get("current"),
-            "timer_initial": timer.get("initial"),
-            "humidity": steam.get("relativeHumidity", {}).get("current"),
+        temp_mode = get_nested(state, "nodes", "temperatureBulbs", "mode")
+        attrs: dict[str, Any] = {
+            "temperature_mode": temp_mode,
+            "timer_mode": get_nested(state, "nodes", "timer", "mode"),
+            "timer_current": get_nested(state, "nodes", "timer", "current"),
+            "timer_initial": get_nested(state, "nodes", "timer", "initial"),
+            "humidity": get_nested(
+                state, "nodes", "steamGenerators", "relativeHumidity", "current"
+            ),
+            "stop_when_done": self._device_id in self.coordinator.stop_when_timer_done,
         }
 
-        if temp_bulbs.get("mode") == "wet":
-            wet = temp_bulbs.get("wet", {})
-            attrs["wet_temperature_celsius"] = wet.get("current", {}).get("celsius")
+        if temp_mode == "wet":
+            attrs["wet_temperature_celsius"] = get_nested(
+                state, "nodes", "temperatureBulbs", "wet", "current", "celsius"
+            )
 
         return attrs
 
@@ -202,17 +183,15 @@ class AnovaOvenClimate(AnovaOvenEntity, ClimateEntity):
             return
 
         if not isinstance(temperature, (int, float)):
-            _LOGGER.error("Invalid temperature type: %s", type(temperature).__name__)
-            return
+            raise ServiceValidationError(
+                f"Invalid temperature type: {type(temperature).__name__}"
+            )
 
         if temperature < TEMP_MIN_CELSIUS or temperature > TEMP_MAX_CELSIUS:
-            _LOGGER.error(
-                "Temperature %s°C out of range (%s-%s°C)",
-                temperature,
-                TEMP_MIN_CELSIUS,
-                TEMP_MAX_CELSIUS,
+            raise ServiceValidationError(
+                f"Temperature {temperature}°C out of range "
+                f"({TEMP_MIN_CELSIUS}-{TEMP_MAX_CELSIUS}°C)"
             )
-            return
 
         if self.hvac_mode == HVACMode.HEAT:
             await self._async_adjust_running_cook(temperature)
@@ -240,87 +219,46 @@ class AnovaOvenClimate(AnovaOvenEntity, ClimateEntity):
     async def _async_turn_off(self) -> None:
         """Stop cooking."""
         await self.coordinator.send_command(self._device_id, CMD_APO_STOP)
-        await self.coordinator.async_request_refresh()
 
     async def _async_start_cook(self, temperature: float) -> None:
         """Start cooking with specified temperature.
 
         Note: this always starts a fresh single-stage dry-mode cook with
-        default fan speed, humidity, and top+rear heating. It will
-        overwrite any in-progress multi-stage or steam cook started from
-        the Anova app.
+        default fan speed and top+rear heating. It will overwrite any
+        in-progress multi-stage or steam cook started from the Anova app.
         """
-        device_info = self.coordinator.get_device_info(self._device_id)
-        device_type = (
-            device_info.get("type", OVEN_TYPE_V1) if device_info else OVEN_TYPE_V1
+        stages = build_cook_stages(
+            temperature_c=temperature,
+            heating_elements=("top", "rear"),
+            preheat=False,
+            title="Cook",
         )
-
-        payload = self._create_cook_payload(temperature, device_type)
-
-        self.coordinator.stop_when_timer_done.discard(self._device_id)
-        await self.coordinator.send_command(self._device_id, CMD_APO_START, payload)
-        await self.coordinator.async_request_refresh()
-
-    def _create_cook_payload(
-        self, temperature: float, device_type: str
-    ) -> dict[str, Any]:
-        """Create a cook command payload."""
-        cook_id = str(uuid.uuid4())
-        stage_id = str(uuid.uuid4())
-
-        temperature = max(TEMP_MIN_CELSIUS, min(TEMP_MAX_CELSIUS, temperature))
-        fahrenheit = round(temperature * 9 / 5 + 32)
-
-        payload: dict[str, Any] = {
-            "stages": [
-                {
-                    "id": stage_id,
-                    "type": "cook",
-                    "title": "Cook",
-                    "description": "Home Assistant Cook",
-                    "userActionRequired": False,
-                    "temperatureBulbs": {
-                        "mode": "dry",
-                        "dry": {
-                            "setpoint": {
-                                "celsius": temperature,
-                                "fahrenheit": fahrenheit,
-                            }
-                        },
-                    },
-                    "heatingElements": {
-                        "top": {"on": True},
-                        "bottom": {"on": False},
-                        "rear": {"on": True},
-                    },
-                    "fan": {"speed": DEFAULT_FAN_SPEED},
-                    "vent": {"open": False},
-                    "steamGenerators": {
-                        "mode": "relative-humidity",
-                        "relativeHumidity": {"setpoint": DEFAULT_HUMIDITY},
-                    },
-                }
-            ],
-            "cookId": cook_id,
-            "originSource": "api",
-        }
-
-        if device_type == OVEN_TYPE_V2:
-            payload["type"] = "v2"
-            payload["cookerId"] = self._device_id
-
-        return payload
+        await self._async_send_stages(stages)
 
     async def _async_adjust_running_cook(self, temperature: float) -> None:
         """Change the running cook's temperature, keeping its other settings."""
         state = self.coordinator.get_device_state(self._device_id) or {}
         cook = state.get("cook") if isinstance(state.get("cook"), dict) else {}
         stages = cook.get("stages") if isinstance(cook.get("stages"), list) else []
-        timer = state.get("nodes", {}).get("timer", {})
-        remaining_s = timer.get("current") if timer.get("mode") == "running" else None
+        timer = get_nested(state, "nodes", "timer")
+        timer_dict = timer if isinstance(timer, dict) else {}
+        remaining_s = (
+            timer_dict.get("current")
+            if timer_dict.get("mode") in ("running", "paused")
+            else None
+        )
+        timer_finished = (
+            timer_dict.get("mode") == "idle"
+            and timer_dict.get("initial") == 0
+            and timer_dict.get("current") == 0
+        )
         try:
             new_stages = retarget_stages(
-                stages, cook.get("activeStageId"), temperature, remaining_s
+                stages,
+                cook.get("activeStageId"),
+                temperature,
+                remaining_s,
+                timer_finished=timer_finished,
             )
         except CookValidationError as err:
             raise ServiceValidationError(str(err)) from err
@@ -329,9 +267,7 @@ class AnovaOvenClimate(AnovaOvenEntity, ClimateEntity):
             await self._async_start_cook(temperature)
             return
         keep_stop = self._device_id in self.coordinator.stop_when_timer_done
-        await self._async_send_stages(new_stages)
-        if keep_stop:
-            self.coordinator.stop_when_timer_done.add(self._device_id)
+        await self._async_send_stages(new_stages, keep_stop=keep_stop)
 
     # --- Entity services -------------------------------------------------
 
@@ -347,12 +283,15 @@ class AnovaOvenClimate(AnovaOvenEntity, ClimateEntity):
             value, self.hass.config.units.temperature_unit, UnitOfTemperature.CELSIUS
         )
 
-    async def _async_send_stages(self, stages: list[dict[str, Any]]) -> None:
-        # A new cook replaces any stop-after-timer request from the last one
-        self.coordinator.stop_when_timer_done.discard(self._device_id)
+    async def _async_send_stages(
+        self, stages: list[dict[str, Any]], *, keep_stop: bool = False
+    ) -> None:
         payload = build_start_payload(stages, self._device_id, self._device_type())
         await self.coordinator.send_command(self._device_id, CMD_APO_START, payload)
-        await self.coordinator.async_request_refresh()
+        if not keep_stop:
+            # A new cook replaces any stop-after-timer request from the last one
+            self.coordinator.stop_when_timer_done.discard(self._device_id)
+            self.coordinator.async_update_listeners()
 
     async def async_start_cook(self, **kwargs: Any) -> None:
         """Start a cook with full control over the oven's settings."""
@@ -384,6 +323,7 @@ class AnovaOvenClimate(AnovaOvenEntity, ClimateEntity):
         await self._async_send_stages(stages)
         if duration and kwargs.get(ATTR_STOP_WHEN_DONE, False):
             self.coordinator.stop_when_timer_done.add(self._device_id)
+            self.coordinator.async_update_listeners()
 
     async def async_start_custom_cook(self, **kwargs: Any) -> None:
         """Start a cook from raw stages (e.g. copied from the cook session sensor)."""
