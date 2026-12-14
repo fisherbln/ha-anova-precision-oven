@@ -2,3 +2,8 @@
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+# Skip the respx pytest plugin: it imports httpx, and if pytest loads it before
+# Home Assistant's plugin, HA fails to start ("httpx was already imported").
+# Plugin load order is not fixed, so CI failed at random. HA's harness still
+# imports respx itself; only the unused respx_mock fixture goes.
+addopts = "-p no:respx"
